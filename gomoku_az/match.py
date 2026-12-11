@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Play two nets against each other (15x15 freestyle, KataGomo's balanced openings).
+"""Play two nets against each other (15x15 freestyle, from the empty board: no openings, the games differ
+through the temperature of the chosen move, 0.6 early in the game and 0.2 later).
 
   python gomoku_az/match.py OUTDIR A.bin.gz B.bin.gz [--games 400] [--visits 100]
 Prints wins/losses/draws of A and the Elo difference A - B with a 95% interval.
