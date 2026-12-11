@@ -22,6 +22,10 @@ def constant_like(data, other_tensor):
     return torch.tensor(data, dtype=other_tensor.dtype, device=other_tensor.device, requires_grad=False)
 
 class Metrics:
+    # weights of auxiliary losses, set by train.py; 0 switches a target off
+    opponent_policy_loss_scale = 1.0
+    futurepos_loss_scale = 1.0
+
     def __init__(self, batch_size: int, world_size: int, raw_model: Model):
         self.n = batch_size
         self.world_size = world_size
@@ -707,9 +711,9 @@ class Metrics:
 
         loss_sum = (
             loss_policy_player * policy_opt_loss_scale
-            + loss_policy_opponent
+            + loss_policy_opponent * self.opponent_policy_loss_scale
             + loss_policy_player_soft * soft_policy_weight_scale
-            + loss_policy_opponent_soft * soft_policy_weight_scale
+            + loss_policy_opponent_soft * soft_policy_weight_scale * self.opponent_policy_loss_scale
             + loss_longoptimistic_policy * long_policy_opt_loss_scale
             + loss_shortoptimistic_policy * short_policy_opt_loss_scale
             + loss_value * value_loss_scale
@@ -719,7 +723,7 @@ class Metrics:
             + loss_td_score
             + loss_ownership
             + loss_scoring
-            + loss_futurepos
+            + loss_futurepos * self.futurepos_loss_scale
             + loss_seki
             + loss_scoremean
             + loss_scorebelief_cdf

@@ -101,6 +101,8 @@ if __name__ == "__main__":
 
     optional_args.add_argument('-soft-policy-weight-scale', type=float, default=8.0, help='Soft policy loss coeff', required=False)
     optional_args.add_argument('-value-loss-scale', type=float, default=0.6, help='Additional value loss coeff', required=False)
+    optional_args.add_argument('-opponent-policy-loss-scale', type=float, default=1.0, help='Scale of the opponent reply policy losses (0 = off)', required=False)
+    optional_args.add_argument('-futurepos-loss-scale', type=float, default=1.0, help='Scale of the future board position loss (0 = off)', required=False)
     optional_args.add_argument('-td-value-loss-scales', type=str, default="0.6,0.6,0.6", help='Additional td value loss coeffs, 3 comma separated values', required=False)
 
     optional_args.add_argument('-main-loss-scale', type=float, help='Loss factor scale for main head', required=False)
@@ -430,6 +432,8 @@ def main(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes, writ
                 swa_model = AveragedModel(raw_model, avg_fn=ema_avg)
 
             metrics_obj = Metrics(batch_size,world_size,raw_model)
+            metrics_obj.opponent_policy_loss_scale = args["opponent_policy_loss_scale"]
+            metrics_obj.futurepos_loss_scale = args["futurepos_loss_scale"]
             running_metrics = {}
             train_state = {}
             last_val_metrics = {}
@@ -487,6 +491,8 @@ def main(rank: int, world_size: int, args, multi_gpu_device_ids, readpipes, writ
                     swa_model.load_state_dict(swa_model_state_dict)
 
             metrics_obj = Metrics(batch_size,world_size,raw_model)
+            metrics_obj.opponent_policy_loss_scale = args["opponent_policy_loss_scale"]
+            metrics_obj.futurepos_loss_scale = args["futurepos_loss_scale"]
             if "metrics" in state_dict:
                 metrics_obj.load_state_dict(state_dict["metrics"])
             else:
