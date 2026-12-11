@@ -4,7 +4,9 @@
 //#define FORGOMOCUP                //CPU only and single thread
 
 //有多大比例的训练数据是带着vcf的
-#define TRAINING_DATA_VCF_PROB 0.9
+// 1 = only the rules of the game: no VCF, no shortcuts, no heuristic openings
+#define PURE_RULES_ONLY 1
+#define TRAINING_DATA_VCF_PROB (PURE_RULES_ONLY ? 0.0 : 0.9)
 
 //训练数据带着禁手特征的概率
 #define TRAINING_DATA_FORBIDDEN_FEATURE_PROB 0.5

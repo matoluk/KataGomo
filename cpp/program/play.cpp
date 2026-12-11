@@ -1,4 +1,5 @@
 #include "../program/play.h"
+#include "../core/config.h"
 
 #include "../core/global.h"
 #include "../core/fileutils.h"
@@ -1260,7 +1261,8 @@ FinishedGameData* Play::runGame(
 
   double balanceOpeningProb = playSettings.forSelfPlay ? 0.99 : 1.0;
 
-  if(otherGameProps.allowRandomOpening && gameRand.nextBool(balanceOpeningProb)) {
+  if(!(PURE_RULES_ONLY && playSettings.forSelfPlay) &&
+     otherGameProps.allowRandomOpening && gameRand.nextBool(balanceOpeningProb)) {
     if(board.numStonesOnBoard() != 0)
       cout << "board not empty when initialize opening" << endl;
     else {

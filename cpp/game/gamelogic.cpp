@@ -1,4 +1,5 @@
 #include "../game/gamelogic.h"
+#include "../core/config.h"
 #include "../vcfsolver/VCFsolver.h"
 #include "../forbiddenPoint/ForbiddenPointFinder.h"
 
@@ -338,6 +339,8 @@ void GameLogic::ResultsBeforeNN::init(const Board& board, const BoardHistory& hi
   if(inited && (calculatedVCF || (!willCalculateVCF)))
     return;
   inited = true;
+  if(PURE_RULES_ONLY)
+    return;
 
   Color opp = getOpp(nextPlayer);
 
