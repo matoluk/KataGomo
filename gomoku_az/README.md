@@ -111,6 +111,12 @@ Ak je engine alebo CUDA knižnice inde: premenné `KATAGO_ENGINE` a `KATAGO_LIBS
       python gomoku_az/compare.py runs/az1 mcts --playouts 100000
       python gomoku_az/compare.py runs/az1 report
 
+  Elo kontrolných bodov vychádza len zo zápasov sietí medzi sebou (0 = prvý kontrolný bod). Sily MCTS sa na tú
+  istú škálu dávajú až potom: ratingy kontrolných bodov zostanú, a pre každú silu MCTS sa nájde jedno číslo, ktoré
+  najlepšie sedí na jeho partie s kontrolnými bodmi. Elo proti MCTS nie je celkom tranzitívne (tá istá sila MCTS
+  vyjde z rôznych kontrolných bodov trochu inak), takže je to len hrubá kotva. Partie sa berú ako nezávislé
+  (siete hrajú bez otvorení a líšia sa len teplotou ťahov, takže opakované partie by interval zúžili zbytočne).
+
 - `mcts:N` je `pure_mcts.cpp`: obyčajné MCTS (UCT) s náhodnými playoutmi, N playoutov na ťah, pozná len
   pravidlá. Pri 2 000 playoutoch v teste štvorku súpera nezablokoval, pri 100 000 ju zablokoval.
 
