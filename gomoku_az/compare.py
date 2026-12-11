@@ -7,6 +7,7 @@
   python gomoku_az/compare.py RUN mcts --playouts 100000 [--only 02h00 08h00] [--games 100]
       checkpoints against pure MCTS (default: 00h30 and every full hour)
   python gomoku_az/compare.py RUN report
+      prints the tables again, with the pure MCTS strengths placed on the Elo scale of the checkpoints
 
 Every match is kept in RUN/compare/<name>/. A match that already has a result is not played
 again, so an interrupted comparison can be started again, and matches of the same pair played
@@ -49,38 +50,94 @@ def play(run, name, info, cmd):
     print(f"{name}: {w} wins, {l} losses, {d} draws", flush=True)
 
 
-def ratings(matches):
-    """Bradley-Terry ratings in Elo, relative to the first net, with 95% intervals.
+class Ratings:
+    """Bradley-Terry ratings in Elo of all players in the matches, relative to one reference player.
+    Players that are not linked to the reference through matches get no rating.
     Games count as independent, which is optimistic when the same openings repeat."""
-    names = sorted({m[k] for m in matches for k in ("a", "b")})
-    idx = {n: i for i, n in enumerate(names)}
-    k = len(names)
-    pts = np.zeros((k, k))
-    for m in matches:
-        i, j = idx[m["a"]], idx[m["b"]]
-        pts[i, j] += m["wins"] + m["draws"] / 2
-        pts[j, i] += m["losses"] + m["draws"] / 2
-    pts += 0.25 * ((pts + pts.T) > 0)               # keeps a net that lost every game finite
-    n = pts + pts.T
-    p = np.ones(k)
-    for _ in range(20000):
-        new = pts.sum(1) / np.array([(n[i] / (p[i] + p)).sum() for i in range(k)])
-        new /= np.exp(np.log(new).mean())
-        done = np.abs(np.log(new / p)).max() < 1e-11
-        p = new
-        if done:
-            break
-    w = n * np.outer(p, p) / (p[:, None] + p[None, :]) ** 2
-    cov = np.linalg.pinv(np.diag(w.sum(1)) - w)
-    theta = np.log(p)
-    out = []
-    for i, name in enumerate(names):
-        se = math.sqrt(max(cov[i, i] + cov[0, 0] - 2 * cov[0, i], 0))
-        step = step_pm = None
-        if i:
-            step = ELO * (theta[i] - theta[i - 1])
-            step_pm = 1.96 * ELO * math.sqrt(max(cov[i, i] + cov[i - 1, i - 1] - 2 * cov[i, i - 1], 0))
-        out.append((name, ELO * (theta[i] - theta[0]), 1.96 * ELO * se, step, step_pm, int(n[i].sum() - 0.5 * (n[i] > 0).sum())))
+
+    def __init__(self, matches, reference):
+        links = {}
+        for m in matches:
+            links.setdefault(m["a"], set()).add(m["b"])
+            links.setdefault(m["b"], set()).add(m["a"])
+        linked, todo = {reference}, [reference]
+        while todo:
+            for x in links.get(todo.pop(), ()):
+                if x not in linked:
+                    linked.add(x)
+                    todo.append(x)
+        self.names = sorted(linked)
+        self.idx = {n: i for i, n in enumerate(self.names)}
+        self.reference = reference
+        k = len(self.names)
+        pts = np.zeros((k, k))
+        for m in matches:
+            if m["a"] in linked:
+                i, j = self.idx[m["a"]], self.idx[m["b"]]
+                pts[i, j] += m["wins"] + m["draws"] / 2
+                pts[j, i] += m["losses"] + m["draws"] / 2
+        self.never_won = pts.sum(1) == 0                # such a rating is only an upper bound
+        self.never_lost = pts.sum(0) == 0               # and this one only a lower bound
+        pts += 0.25 * ((pts + pts.T) > 0)               # keeps a player that lost every game finite
+        n = pts + pts.T
+        p = np.ones(k)
+        for _ in range(20000):
+            new = pts.sum(1) / np.array([(n[i] / (p[i] + p)).sum() for i in range(k)])
+            new /= np.exp(np.log(new).mean())
+            done = np.abs(np.log(new / p)).max() < 1e-11
+            p = new
+            if done:
+                break
+        w = n * np.outer(p, p) / (p[:, None] + p[None, :]) ** 2
+        theta = np.log(p)
+        self.elo = ELO * (theta - theta[self.idx[reference]])
+        self.cov = ELO ** 2 * np.linalg.pinv(np.diag(w.sum(1)) - w)
+        self.games = np.rint(n.sum(1) - 0.5 * (n > 0).sum(1)).astype(int)
+
+    def difference(self, a, b):
+        """Elo of a minus Elo of b, with its 95% interval."""
+        i, j = self.idx[a], self.idx[b]
+        return self.elo[i] - self.elo[j], 1.96 * math.sqrt(max(self.cov[i, i] + self.cov[j, j] - 2 * self.cov[i, j], 0))
+
+
+def mcts_ratings(matches, rt):
+    """Elo of each pure MCTS strength on the scale of the checkpoints. The checkpoints keep the ratings
+    that the net-vs-net matches gave them (rt), and for every MCTS strength the one number is looked for
+    that fits its games against the checkpoints best. The interval includes the uncertainty of the
+    ratings of those checkpoints. Returns {playouts: (elo, plus_minus_95, games, note)}."""
+    out = {}
+    top = np.log(10) / 400
+    for playouts in sorted({m["playouts"] for m in matches}):
+        data = {}                                       # checkpoint -> [points of the checkpoint, games]
+        for m in matches:
+            if m["playouts"] == playouts and m["a"] in rt.idx:
+                d = data.setdefault(m["a"], [0.0, 0])
+                d[0] += m["wins"] + m["draws"] / 2
+                d[1] += m["wins"] + m["losses"] + m["draws"]
+        if not data:
+            continue
+        cps = list(data)
+        e = np.array([rt.elo[rt.idx[c]] for c in cps])
+        pts = np.array([data[c][0] for c in cps]) + 0.25    # 0.25 points each way keep the rating finite
+        n = np.array([data[c][1] for c in cps]) + 0.5
+        lo, hi = -20000.0, 20000.0                      # the checkpoints' expected points fall as the MCTS strength rises
+        for _ in range(100):
+            x = (lo + hi) / 2
+            if (n / (1 + 10 ** ((x - e) / 400))).sum() > pts.sum():
+                lo = x
+            else:
+                hi = x
+        s_exp = 1 / (1 + 10 ** ((x - e) / 400))
+        info = n * s_exp * (1 - s_exp) * top ** 2
+        v = np.zeros(len(rt.names))                     # how the MCTS rating moves with the ratings of the checkpoints
+        for c, w in zip(cps, info / info.sum()):
+            v[rt.idx[c]] += w
+        v[rt.idx[rt.reference]] -= 1
+        pm = 1.96 * math.sqrt(1 / info.sum() + v @ rt.cov @ v)
+        games = sum(d[1] for d in data.values())
+        won = sum(d[0] for d in data.values())          # points of the checkpoints
+        note = "upper bound (won no game)" if won == games else "lower bound (lost every game)" if won == 0 else ""
+        out[playouts] = (x, pm, games, note)
     return out
 
 
@@ -106,17 +163,32 @@ def mcts_table(matches):
 def report(run):
     matches = [json.loads(f.read_text()) for f in sorted((run / "compare").glob("*/match.json"))]
     nets = [m for m in matches if m["kind"] == "nets"]
+    mcts = [m for m in matches if m["kind"] == "mcts"]
+    rows = []                                           # (player, elo, plus_minus, step, step_plus_minus, games, note)
     if nets:
-        rows = ratings(nets)
-        print(f"\nratings of the checkpoints of {run.name} (Elo, {rows[0][0]} = 0, 95% intervals; step = gain over the previous checkpoint)")
-        print("  checkpoint      Elo       ±      step       ±   games")
-        for name, elo, pm, step, step_pm, games in rows:
-            print(f"  {name}      {elo:+7.0f}  {pm:4.0f}  " + ("" if step is None else f"{step:+7.0f}  {step_pm:6.0f}") + f"   {games}")
+        cps = sorted({m[k] for m in nets for k in ("a", "b")})
+        rt = Ratings(nets, cps[0])
+        print(f"\nratings of the checkpoints of {run.name} from the matches between them (Elo, {cps[0]} = 0, 95% intervals; step = gain over the previous checkpoint)")
+        previous = None
+        for c in [c for c in cps if c in rt.idx]:
+            step = step_pm = None
+            if previous:
+                step, step_pm = rt.difference(c, previous)
+            rows.append((c, *rt.difference(c, cps[0]), step, step_pm, int(rt.games[rt.idx[c]]), ""))
+            print(f"  {c}  {rows[-1][1]:+7.0f}  ±{rows[-1][2]:4.0f}  " + ("" if step is None else f"step {step:+5.0f} ±{step_pm:3.0f}  ") + f"{rows[-1][5]:5d} games")
+            previous = c
+        levels = mcts_ratings(mcts, rt)
+        if levels:
+            print("\npure MCTS on the scale of the checkpoints (their ratings kept as above; ± also holds their uncertainty)")
+            print("  Elo against MCTS is not fully transitive: the same MCTS gets different ratings from different checkpoints, so this is only a rough anchor")
+            for playouts, (elo, pm, games, note) in levels.items():
+                rows.append((f"mcts {playouts} playouts", elo, pm, None, None, games, note))
+                print(f"  mcts {playouts:>8}  {elo:+7.0f}  ±{pm:4.0f}  {games:5d} games  {note}")
         with open(run / "compare" / "ratings.csv", "w", newline="") as f:
-            csv.writer(f).writerows([("checkpoint", "elo", "plus_minus_95", "step", "step_plus_minus_95", "games"),
-                                     *[(a, f"{b:.1f}", f"{c:.1f}", "" if d is None else f"{d:.1f}", "" if e is None else f"{e:.1f}", g)
-                                       for a, b, c, d, e, g in rows]])
-    table = mcts_table([m for m in matches if m["kind"] == "mcts"])
+            csv.writer(f).writerows([("player", "elo", "plus_minus_95", "step", "step_plus_minus_95", "games", "note"),
+                                     *[(a, f"{b:.1f}", f"{c:.1f}", "" if d is None else f"{d:.1f}", "" if e is None else f"{e:.1f}", g, h)
+                                       for a, b, c, d, e, g, h in rows]])
+    table = mcts_table(mcts)
     if table:
         print(f"\ncheckpoints of {run.name} against pure MCTS (score = wins + draws/2, 95% Wilson interval)")
         for playouts, cp, w, l, d, s, lo, hi, elo in table:
@@ -138,6 +210,8 @@ def main():
     p.add_argument("--parallel", type=int, default=8, help="mcts: games played at the same time in a match")
     x = p.parse_args()
     run = Path(x.run).resolve()
+    if x.what == "report":                              # needs the results only, not the checkpoints
+        return report(run)
     cps = checkpoints(run)
     todo = []
     if x.what == "nets":
