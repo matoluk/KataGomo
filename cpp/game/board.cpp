@@ -1,4 +1,5 @@
 #include "../game/board.h"
+#include "../core/config.h"
 
 /*
  * board.cpp
@@ -216,7 +217,7 @@ bool Board::isLegal(Loc loc, Player pla) const
 {
   if(pla != P_BLACK && pla != P_WHITE)
     return false;
-  return loc == PASS_LOC || (
+  return (loc == PASS_LOC && !PURE_RULES_ONLY) || (
     loc >= 0 &&
     loc < MAX_ARR_SIZE &&
     (colors[loc] == C_EMPTY) 

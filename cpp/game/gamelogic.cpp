@@ -320,6 +320,9 @@ Color GameLogic::checkWinnerAfterPlayed(
     }
   }
 
+  if(PURE_RULES_ONLY && board.numStonesOnBoard() >= board.x_size * board.y_size)
+    return C_EMPTY;
+
   return C_WALL;
 }
 
