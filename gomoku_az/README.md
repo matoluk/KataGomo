@@ -5,10 +5,61 @@ Všetky zmeny: porovnanie vetiev `Gom2026...gomoku-az`, každá v samostatnom co
 
 ## Stav
 
-- Hotové: engine pozná len pravidlá (`PURE_RULES_ONLY` v `cpp/core/config.h`), žiadny pas,
-  self-play z prázdnej dosky, tréningová slučka s časovým limitom, zápasy.
-- Ešte nie: KataGo vylepšenia ako prepínače a základ „klasický AlphaZero“.
-  Predvolené KataGo vylepšenia sú teraz **zapnuté**.
+- Engine pozná len pravidlá (`PURE_RULES_ONLY` v `cpp/core/config.h`), žiadny pas, self-play z prázdnej dosky.
+- KataGo vylepšenia sú prepínače (`gomoku_az/features.py`). Predvolený je základ `az`: všetky vypnuté.
+- Ešte nie: dlhé tréningy a porovnania jednotlivých prepínačov.
+
+## Prepínače
+
+Predvoľba `az` = všetko vypnuté. Predvoľba `katagomo` = stĺpec nižšie.
+Zapnuté v oboch: augmentácia symetriami a hodnota výhra/prehra/remíza (č. 25).
+
+| č. | prepínač | v `katagomo` | čo to je |
+|---|---|---|---|
+| 1 | `playout-cap` | vyp. | náhodný počet playoutov (playout cap randomization) |
+| 2 | `forced-playouts` | zap. | vynútené playouty + orezanie policy cieľa |
+| 3 | `policy-surprise` | zap. | váženie vzoriek podľa prekvapenia policy |
+| 4 | `value-surprise` | zap. | váženie vzoriek podľa prekvapenia hodnoty |
+| 5 | `reduce-visits` | zap. | menej návštev v rozhodnutých pozíciách |
+| 6 | `asym-playouts` | zap. | hry s nerovnakým počtom návštev |
+| 7 | `policy-init` | zap. | prvé ťahy hry priamo z policy |
+| 8 | `side-positions` | zap. | vedľajšie pozície mimo hlavnej hry |
+| 9 | `shaped-noise` | zap. | tvarovaný Dirichletov šum |
+| 10 | `root-temperature` | zap. | teplota policy v koreni |
+| 11 | `policy-temperature` | zap. | teplota policy vo všetkých uzloch |
+| 12 | `root-symmetries` | zap. | policy v koreni spriemerovaná cez symetrie |
+| 13 | `fpu` | zap. | FPU redukcia (vyp.: nenavštívený ťah má hodnotu rodiča) |
+| 14 | `value-weighting` | zap. | menšia váha zlým podstromom |
+| 15 | `graph-search` | zap. | grafové prehľadávanie (transpozície) |
+| 16 | `lcb` | zap. | výber ťahu podľa LCB |
+| 17 | `dynamic-cpuct` | vyp. | cpuct podľa rozptylu hodnoty |
+| 18 | `subtree-bias` | vyp. | korekcia odchýlky podstromu |
+| 19 | `noise-pruning` | vyp. | noise pruning v spätnom šírení |
+| 21 | `opponent-policy` | zap. | cieľ: odpoveď súpera |
+| 22 | `soft-policy` | zap. | mäkký policy cieľ |
+| 23 | `td-value` | zap. | krátkodobé (TD) ciele hodnoty |
+| 24 | `future-position` | zap. | cieľ: budúca pozícia na doske |
+| 27 | `global-pooling` | zap. | globálny pooling v kmeni a policy hlave |
+| 28 | `fixup` | zap. | fixup namiesto batch normu |
+| 30 | `fson-mish` | vyp. | fixné škálovanie + jeden batch norm, mish (nahrádza voľbu č. 28) |
+| 31 | `swa` | zap. | export priemeru váh (SWA) |
+| 32 | `lookahead` | zap. | lookahead optimalizátor |
+| 33 | `growing-window` | zap. | rastúce okno dát (vyp.: posledných `--window` riadkov) |
+
+Nedostupné alebo bez prepínača:
+
+- 20 (váženie podľa neistoty) a 26 (optimistická policy): potrebujú výstup, ktorý sa z gomoku dát netrénuje.
+- 29 (nested bottleneck): nie je prepínač. V `python/modelconfigs.py` nie je taká sieť vo veľkosti b6c96;
+  väčšiu možno zvoliť cez `--model b5c192nbt` (nevyskúšané).
+
+Poznámky k porovnaniu:
+
+- `--size` je `b6c96` (predvolené) alebo `b10c128`. Meno siete sa poskladá z prepínačov č. 27, 28 a 30,
+  v základe `b6c96ng-bn`.
+- Hodnota sieťovej hlavy sa aj v `az` priemeruje cez celú dosku (nie je to presná hlava z AlphaZero).
+- Ostatné hyperparametre (cpuct, teplota výberu ťahu, 100 návštev, váha šumu 0.25, optimalizátor a rozvrh
+  learning rate z KataGo) sú v oboch predvoľbách rovnaké.
+- `match.py` hrá s rovnakým jednoduchým prehľadávaním pre každú sieť, nech bola trénovaná akokoľvek.
 
 ## Kompilácia (Linux, NVIDIA)
 
@@ -23,13 +74,16 @@ Potrebné: cmake, CUDA toolkit, cuDNN 8.9, zlib, libzip
 
 ## Použitie (z koreňa repozitára, v Pythone s PyTorch, numpy, psutil, packaging, sgfmill)
 
-    python gomoku_az/run.py runs/test1 --hours 0.33 --model b6c96
+    python gomoku_az/run.py runs/az1 --hours 3                           # klasický AlphaZero
+    python gomoku_az/run.py runs/az_soft --hours 3 --on soft-policy       # jedno vylepšenie navyše
+    python gomoku_az/run.py runs/kg1 --hours 3 --preset katagomo
+    python gomoku_az/features.py                                          # zoznam prepínačov
     python gomoku_az/match.py runs/m1 A/model.bin.gz B/model.bin.gz
     python gomoku_az/check_pure_rules.py runs/test1/selfplay
 
 Ak je engine alebo CUDA knižnice inde: premenné `KATAGO_ENGINE` a `KATAGO_LIBS`.
 
-## Namerané na RTX 2080 Ti (krátke behy, orientačne)
+## Namerané na RTX 2080 Ti (krátke behy, orientačne, siete s fixup a globálnym poolingom)
 
 | sieť | vyhodnotenia siete za sekundu (self-play) |
 |---|---|

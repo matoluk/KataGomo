@@ -15,6 +15,7 @@ p = argparse.ArgumentParser()
 p.add_argument("out"); p.add_argument("a"); p.add_argument("b")
 p.add_argument("--games", type=int, default=400)
 p.add_argument("--visits", type=int, default=100)
+p.add_argument("--cfg", action="append", default=[], metavar="KEY=VALUE", help="match config override")
 x = p.parse_args()
 out = Path(x.out).resolve()
 (out / "sgfs").mkdir(parents=True)
@@ -52,7 +53,19 @@ nnRandomize = true
 numNNServerThreadsPerModel = 1
 chosenMoveTemperatureEarly = 0.60
 chosenMoveTemperature = 0.20
+# The same plain search for every net, whatever it was trained with. Without these lines
+# "match" enables KataGo extras by default, one of them reading an output that gomoku data never trains.
+useUncertainty = false
+useNoisePruning = false
+cpuctUtilityStdevScale = 0.0
+subtreeValueBiasFactor = 0.0
+valueWeightExponent = 0.0
+useGraphSearch = false
+useLcbForSelection = false
 """
+for kv in x.cfg:
+    key, value = kv.split("=", 1)
+    cfg = "".join(l + "\n" for l in cfg.splitlines() if l.split("=")[0].strip() != key) + f"{key} = {value}\n"
 (out / "match.cfg").write_text(cfg)
 with open(out / "match.log", "w") as log:
     r = subprocess.run([str(ENGINE), "match", "-config", str(out / "match.cfg"),

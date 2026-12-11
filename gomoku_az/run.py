@@ -5,12 +5,18 @@ Self-play runs the whole time and picks up each new net; shuffle -> train -> exp
 repeat next to it on the same GPU. Training is throttled to a fixed number of
 training samples per generated row, so runs differ only in what you change.
 
-Example (from the repository root, with PyTorch installed):
-  python gomoku_az/run.py runs/test1 --hours 0.33 --model b6c96
-  python gomoku_az/run.py runs/abl1 --hours 12 --cfg policySurpriseDataWeight=0
+KataGo's improvements are switches (see features.py): start from a preset, then
+turn single ones on or off.
+
+Examples (from the repository root, with PyTorch installed):
+  python gomoku_az/run.py runs/az1 --hours 3                        # classic AlphaZero
+  python gomoku_az/run.py runs/az_soft --hours 3 --on soft-policy
+  python gomoku_az/run.py runs/kg1 --hours 3 --preset katagomo --off lcb
 """
 import argparse, csv, glob, json, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
+
+import features
 
 SRC = Path(__file__).resolve().parent.parent          # repository root
 ENGINE = Path(os.environ.get("KATAGO_ENGINE", SRC / "cpp" / "build" / "katago"))
@@ -20,7 +26,12 @@ ENGINE_ENV = {**os.environ, **({"LD_LIBRARY_PATH": LIBS} if LIBS else {})}
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("run", help="new run directory")
 p.add_argument("--hours", type=float, required=True)
-p.add_argument("--model", default="b6c96", help="name from modelconfigs.py")
+p.add_argument("--preset", choices=sorted(features.PRESETS), default="az")
+p.add_argument("--on", action="append", default=[], metavar="SWITCH", help="turn a feature on (repeatable)")
+p.add_argument("--off", action="append", default=[], metavar="SWITCH", help="turn a feature off (repeatable)")
+p.add_argument("--size", default="b6c96", choices=["b6c96", "b10c128"])
+p.add_argument("--model", help="exact name from modelconfigs.py; overrides --size and the net switches")
+p.add_argument("--window", type=int, default=1_000_000, help="data rows kept when growing-window is off")
 p.add_argument("--cfg", action="append", default=[], metavar="KEY=VALUE", help="self-play config override")
 p.add_argument("--train-arg", action="append", default=[], help="extra argument for train.py (repeatable)")
 p.add_argument("--ratio", type=float, default=4.0, help="training samples per new data row")
@@ -28,6 +39,9 @@ p.add_argument("--epoch", type=int, default=500_000, help="training samples betw
 p.add_argument("--min-rows", type=int, default=150_000)
 p.add_argument("--batch", type=int, default=256)
 a = p.parse_args()
+enabled, settings = features.resolve(a.preset, a.on, a.off)
+a.model = a.model or features.net_name(a.size, settings)
+train_args = [x for k, v in settings.items() if k.startswith("train:") for x in (k[6:], v)]
 
 run = Path(a.run).resolve()
 if run.exists():
@@ -38,6 +52,7 @@ for d in ("models", "selfplay", "shuffled", "toexport", "exporting", "train", "t
 # self-play config: base file, measured speed settings for this GPU, then --cfg
 overrides = {"numNNServerThreadsPerModel": "2", "gpuToUseThread0": "0", "gpuToUseThread1": "0",
              "nnMaxBatchSize": "256", "numGameThreads": "512", "logGamesEvery": "500"}
+overrides.update((k[4:], str(v)) for k, v in settings.items() if k.startswith("cfg:"))
 overrides.update(kv.split("=", 1) for kv in a.cfg)
 cfg = (SRC / "scripts" / "selfplay_freestyle15.cfg").read_bytes().decode("latin-1")
 cfg = "\n".join(l for l in cfg.splitlines()
@@ -45,7 +60,9 @@ cfg = "\n".join(l for l in cfg.splitlines()
 cfg += "\n\n# run.py\n" + "".join(f"{k} = {v}\n" for k, v in overrides.items())
 (run / "selfplay.cfg").write_bytes(cfg.encode("latin-1"))
 (run / "run.json").write_text(json.dumps({**vars(a), "overrides": overrides,
+    "features_on": enabled, "settings": settings,
     "commit": subprocess.getoutput(f"git -C {SRC} rev-parse HEAD")}, indent=2))
+print(f"preset {a.preset}, net {a.model}, on: {', '.join(enabled) or 'nothing'}", flush=True)
 
 pyenv = {**os.environ, "PYTHONPATH": str(SRC / "python"), "PYTHONDONTWRITEBYTECODE": "1",
          "PYTHONUNBUFFERED": "1"}
@@ -76,7 +93,9 @@ def shuffle(n):
     out.mkdir()
     for part, keep, lo, hi in (("train", int(a.epoch * 1.2), 0.0, 0.97), ("val", 51200, 0.97, 1.0)):
         (run / "tmp" / part).mkdir(exist_ok=True)
-        py("shuffle.py", [run / "selfplay", "-expand-window-per-row", 0.3, "-taper-window-exponent", 0.8,
+        window = ["-max-rows", a.window] if settings["window:capped"] else []
+        py("shuffle.py", [run / "selfplay", "-expand-window-per-row", settings["window:expand"],
+            "-taper-window-exponent", settings["window:exponent"], *window,
             "-out-dir", out / part, "-out-tmp-dir", run / "tmp" / part,
             "-approx-rows-per-out-file", 50000, "-num-processes", 8, "-batch-size", a.batch,
             "-min-rows", a.min_rows, "-keep-target-rows", keep,
@@ -99,8 +118,9 @@ def export():
         if src.name.endswith(".tmp"):
             continue
         dst = run / "exporting" / src.name
+        swa = ["-use-swa"] if settings["export:swa"] else []
         py("export_model_pytorch.py", ["-checkpoint", src / "model.ckpt", "-export-dir", dst,
-            "-model-name", src.name, "-filename-prefix", "model", "-use-swa"], "export.log")
+            "-model-name", src.name, "-filename-prefix", "model", *swa], "export.log")
         subprocess.run(["gzip", str(dst / "model.bin")], check=True)
         shutil.move(src / "model.ckpt", dst / "model.ckpt")
         src.rmdir()
@@ -144,10 +164,8 @@ try:
             "-batch-size", a.batch, "-model-kind", a.model, "-samples-per-epoch", a.epoch,
             "-max-epochs-this-instance", 1, "-max-train-bucket-per-new-data", a.ratio,
             "-max-train-bucket-size", 4 * a.epoch, "-stop-when-train-bucket-limited",
-            "-quit-if-no-data", "-lr-scale", 1, "-soft-policy-weight-scale", 8.0,
-            "-value-loss-scale", 0.6, "-td-value-loss-scales", "0.6,0.6,0.6",
-            "-lookahead-alpha", 0.5, "-lookahead-k", 6, "-swa-scale", 1.0, "-use-fp16",
-            *a.train_arg], "train.log")
+            "-quit-if-no-data", "-lr-scale", 1, "-value-loss-scale", 0.6, "-use-fp16",
+            *train_args, *a.train_arg], "train.log")
         if not export():
             trainable = False                   # train bucket empty: wait for data
     log("deadline")
