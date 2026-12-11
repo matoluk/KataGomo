@@ -76,7 +76,11 @@ def ratings(matches):
     out = []
     for i, name in enumerate(names):
         se = math.sqrt(max(cov[i, i] + cov[0, 0] - 2 * cov[0, i], 0))
-        out.append((name, ELO * (theta[i] - theta[0]), 1.96 * ELO * se, int(n[i].sum() - 0.5 * (n[i] > 0).sum())))
+        step = step_pm = None
+        if i:
+            step = ELO * (theta[i] - theta[i - 1])
+            step_pm = 1.96 * ELO * math.sqrt(max(cov[i, i] + cov[i - 1, i - 1] - 2 * cov[i, i - 1], 0))
+        out.append((name, ELO * (theta[i] - theta[0]), 1.96 * ELO * se, step, step_pm, int(n[i].sum() - 0.5 * (n[i] > 0).sum())))
     return out
 
 
@@ -104,11 +108,14 @@ def report(run):
     nets = [m for m in matches if m["kind"] == "nets"]
     if nets:
         rows = ratings(nets)
-        print(f"\nratings of the checkpoints of {run.name} (Elo, {rows[0][0]} = 0, 95% interval)")
-        for name, elo, pm, games in rows:
-            print(f"  {name}  {elo:+7.0f}  ± {pm:3.0f}   {games} games")
+        print(f"\nratings of the checkpoints of {run.name} (Elo, {rows[0][0]} = 0, 95% intervals; step = gain over the previous checkpoint)")
+        print("  checkpoint      Elo       ±      step       ±   games")
+        for name, elo, pm, step, step_pm, games in rows:
+            print(f"  {name}      {elo:+7.0f}  {pm:4.0f}  " + ("" if step is None else f"{step:+7.0f}  {step_pm:6.0f}") + f"   {games}")
         with open(run / "compare" / "ratings.csv", "w", newline="") as f:
-            csv.writer(f).writerows([("checkpoint", "elo", "plus_minus_95", "games"), *[(a, f"{b:.1f}", f"{c:.1f}", d) for a, b, c, d in rows]])
+            csv.writer(f).writerows([("checkpoint", "elo", "plus_minus_95", "step", "step_plus_minus_95", "games"),
+                                     *[(a, f"{b:.1f}", f"{c:.1f}", "" if d is None else f"{d:.1f}", "" if e is None else f"{e:.1f}", g)
+                                       for a, b, c, d, e, g in rows]])
     table = mcts_table([m for m in matches if m["kind"] == "mcts"])
     if table:
         print(f"\ncheckpoints of {run.name} against pure MCTS (score = wins + draws/2, 95% Wilson interval)")
