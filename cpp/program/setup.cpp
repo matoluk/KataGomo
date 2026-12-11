@@ -562,6 +562,9 @@ vector<SearchParams> Setup::loadParams(
     if(cfg.contains("rootShapedDirichletNoise"+idxStr)) params.rootShapedDirichletNoise = cfg.getBool("rootShapedDirichletNoise"+idxStr);
     else if(cfg.contains("rootShapedDirichletNoise"))   params.rootShapedDirichletNoise = cfg.getBool("rootShapedDirichletNoise");
     else                                                params.rootShapedDirichletNoise = true;
+    if(cfg.contains("rootPolicyTargetPruning"+idxStr)) params.rootPolicyTargetPruning = cfg.getBool("rootPolicyTargetPruning"+idxStr);
+    else if(cfg.contains("rootPolicyTargetPruning"))   params.rootPolicyTargetPruning = cfg.getBool("rootPolicyTargetPruning");
+    else                                               params.rootPolicyTargetPruning = true;
     if(cfg.contains("rootDirichletNoiseWeight"+idxStr)) params.rootDirichletNoiseWeight = cfg.getDouble("rootDirichletNoiseWeight"+idxStr, 0.0, 1.0);
     else if(cfg.contains("rootDirichletNoiseWeight"))   params.rootDirichletNoiseWeight = cfg.getDouble("rootDirichletNoiseWeight",        0.0, 1.0);
     else                                                params.rootDirichletNoiseWeight = 0.25;

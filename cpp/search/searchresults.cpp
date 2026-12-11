@@ -112,7 +112,7 @@ bool Search::getPlaySelectionValues(
   }
 
   //Possibly reduce weight on children that we spend too many visits on in retrospect
-  if(&node == rootNode && numChildren > 0) {
+  if(&node == rootNode && numChildren > 0 && searchParams.rootPolicyTargetPruning) {
 
     const SearchNode* bestChild = children[mostWeightedIdx].getIfAllocated();
     int64_t bestChildEdgeVisits = children[mostWeightedIdx].getEdgeVisits();
