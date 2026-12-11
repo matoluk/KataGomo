@@ -91,6 +91,17 @@ Kontrolné body a pokračovanie:
 
 Ak je engine alebo CUDA knižnice inde: premenné `KATAGO_ENGINE` a `KATAGO_LIBS`.
 
+## Porovnávanie
+
+- `match.py` — sieť proti sieti (napr. dva kontrolné body).
+- `arena.py` — sieť proti ľubovoľnému súperovi, tiež bez otvorení; výsledok aj zvlášť za čierneho a bieleho:
+
+      python gomoku_az/arena.py runs/m1 --a net:runs/az1/checkpoints/01h00/model.bin.gz --b mcts:100000
+      python gomoku_az/arena.py runs/m2 --a net:MODEL --b gomocup:/cesta/rapfi --info-b timeout_turn=100
+
+- `mcts:N` je `pure_mcts.cpp`: obyčajné MCTS (UCT) s náhodnými playoutmi, N playoutov na ťah, pozná len
+  pravidlá. Pri 2 000 playoutoch v teste štvorku súpera nezablokoval, pri 100 000 ju zablokoval.
+
 ## Namerané na RTX 2080 Ti (krátke behy, orientačne, siete s fixup a globálnym poolingom)
 
 | sieť | vyhodnotenia siete za sekundu (self-play) |
