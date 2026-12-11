@@ -1438,6 +1438,14 @@ base_config_of_name = {
     "sandbox": sandbox,
 }
 
+# Plain residual nets as in AlphaZero: no global pooling in the trunk or the policy head
+# (the value head still averages over the board to produce its few outputs).
+for name in ("b6c96", "b10c128"):
+    plain = dict(base_config_of_name[name])
+    plain["block_kind"] = [[block, "regular"] for block, _ in plain["block_kind"]]
+    plain["policy_gpool"] = False
+    base_config_of_name[name + "ng"] = plain
+
 config_of_name = {}
 for name, base_config in base_config_of_name.items():
     config = base_config.copy()

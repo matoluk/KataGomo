@@ -1092,6 +1092,9 @@ class PolicyHead(torch.nn.Module):
         self.gpool = KataGPool()
 
         self.linear_g = torch.nn.Linear(3 * c_g1, c_p1, bias=False)
+        # without global pooling in the policy head the weight stays zero (same file format for the engine)
+        self.use_gpool = config.get("policy_gpool", True)
+        self.linear_g.weight.requires_grad_(self.use_gpool)
         if config["version"] <= 14 or (config["version"] >= 101 and config["version"] <= 199):
             self.linear_pass = torch.nn.Linear(3 * c_g1, self.num_policy_outputs, bias=False)
         else:
@@ -1118,6 +1121,8 @@ class PolicyHead(torch.nn.Module):
         init_weights(self.conv1p.weight, self.activation, scale=p_scale)
         init_weights(self.conv1g.weight, self.activation, scale=1.0)
         init_weights(self.linear_g.weight, self.activation, scale=g_scale)
+        if not self.use_gpool:
+            torch.nn.init.zeros_(self.linear_g.weight)
         if self.config["version"] <= 14 or (self.config["version"] >= 101 and self.config["version"] <= 199):
             init_weights(self.linear_pass.weight, "identity", scale=scale_output)
         else:
