@@ -13,13 +13,16 @@ moment is copied to RUN/checkpoints/HHhMM/. --resume continues a finished or
 interrupted run for another --hours with its saved settings. To stop early but
 cleanly, create the file RUN/STOP (it is checked between training epochs).
 
+Memory use is written to RUN/memory.csv every 30 s. Self-play is started again if
+it dies, and restarted cleanly if it grows above $SELFPLAY_MAX_GB (default 20).
+
 Examples (from the repository root, with PyTorch installed):
   python gomoku_az/run.py runs/az1 --hours 8                        # classic AlphaZero
   python gomoku_az/run.py runs/az1 --hours 4 --resume               # 4 more hours
   python gomoku_az/run.py runs/az_soft --hours 3 --on soft-policy
   python gomoku_az/run.py runs/kg1 --hours 3 --preset katagomo --off lcb
 """
-import argparse, csv, glob, json, os, re, shutil, signal, subprocess, sys, time
+import argparse, csv, glob, json, os, re, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # some Pythons do not add the script's folder
@@ -29,6 +32,9 @@ SRC = Path(__file__).resolve().parent.parent          # repository root
 ENGINE = Path(os.environ.get("KATAGO_ENGINE", SRC / "cpp" / "build" / "katago"))
 LIBS = os.environ.get("KATAGO_LIBS")                  # directory with CUDA libraries, if not system-wide
 ENGINE_ENV = {**os.environ, **({"LD_LIBRARY_PATH": LIBS} if LIBS else {})}
+SELFPLAY_MAX_GB = float(os.environ.get("SELFPLAY_MAX_GB", 20))   # restart self-play above this
+SELFPLAY_MAX_RESTARTS = 5                                        # after it died, per session
+NN_CACHE = 21     # self-play evaluation cache of 2^21 entries, about 0.7 GB per loaded net
 
 # settings fixed when a run is created; --resume reads them back from run.json
 DEFAULTS = {"preset": "az", "size": "b6c96", "model": None, "window": 1_000_000, "ratio": 4.0,
@@ -52,6 +58,8 @@ p.add_argument("--epoch", type=int, help="training samples between exports, defa
 p.add_argument("--min-rows", type=int, help="data rows before training starts, default 150000")
 p.add_argument("--batch", type=int, help="default 256")
 p.add_argument("--checkpoint-minutes", type=float, help="how often to keep a copy of the net, default 30")
+p.add_argument("--nn-cache", type=int, metavar="LOG2", help="self-play evaluation cache of 2^LOG2 entries "
+               f"(speed and memory only, so --resume may change it), default {NN_CACHE}")
 a = p.parse_args()
 
 run = Path(a.run).resolve()
@@ -92,10 +100,15 @@ if a.resume:
         if d.name.endswith(".tmp") or not (d / "model.ckpt").exists():
             shutil.rmtree(d)
     (run / "STOP").unlink(missing_ok=True)
+    if a.nn_cache is not None:
+        cfg = (run / "selfplay.cfg").read_bytes().decode("latin-1")
+        cfg = re.sub(r"(?m)^\s*nnCacheSizePowerOfTwo\s*=.*\n?", "", cfg).rstrip("\n")
+        (run / "selfplay.cfg").write_bytes(f"{cfg}\nnnCacheSizePowerOfTwo = {a.nn_cache}\n".encode("latin-1"))
 else:
     # self-play config: base file, measured speed settings for this GPU, then --cfg
     overrides = {"numNNServerThreadsPerModel": "2", "gpuToUseThread0": "0", "gpuToUseThread1": "0",
-                 "nnMaxBatchSize": "256", "numGameThreads": "512", "logGamesEvery": "500"}
+                 "nnMaxBatchSize": "256", "numGameThreads": "512", "logGamesEvery": "500",
+                 "nnCacheSizePowerOfTwo": str(a.nn_cache or NN_CACHE)}
     overrides.update((k[4:], str(v)) for k, v in settings.items() if k.startswith("cfg:"))
     overrides.update(kv.split("=", 1) for kv in a.cfg)
     cfg = (SRC / "scripts" / "selfplay_freestyle15.cfg").read_bytes().decode("latin-1")
@@ -114,7 +127,8 @@ offset = max((float(r["elapsed_s"]) for r in history), default=0.0)    # trainin
 nets = [(float(r["elapsed_s"]), r["name"]) for r in history if r["event"] == "net"]
 if a.resume:
     saved.setdefault("resumed", []).append({"after_s": offset, "hours": a.hours, "commit": commit,
-                                            "date": time.strftime("%Y-%m-%d %H:%M")})
+                                            "date": time.strftime("%Y-%m-%d %H:%M"),
+                                            **({"nn_cache": a.nn_cache} if a.nn_cache is not None else {})})
 (run / "run.json").write_text(json.dumps(saved, indent=2))
 print(f"preset {a.preset}, net {a.model}, on: {', '.join(enabled) or 'nothing'}"
       + (f", continuing after {offset / 3600:.2f} h" if a.resume else ""), flush=True)
@@ -216,12 +230,64 @@ def data_files():
     return len(glob.glob(str(run / "selfplay" / "*" / "tdata" / "*.npz")))
 
 
+def start_selfplay():
+    return subprocess.Popen([str(ENGINE), "selfplay", "-config", str(run / "selfplay.cfg"),
+        "-models-dir", str(run / "models"), "-output-dir", str(run / "selfplay")],
+        env=ENGINE_ENV, stdout=selfplay_log, stderr=subprocess.STDOUT)
+
+
+def stop_selfplay():
+    selfplay.send_signal(signal.SIGINT)         # finishes and writes buffered data
+    try:
+        selfplay.wait(timeout=300)
+    except subprocess.TimeoutExpired:
+        selfplay.kill()
+        selfplay.wait()
+
+
+def memory_gb():
+    """Resident memory of self-play and of this run's other processes, and what the machine has free."""
+    parent, rss = {}, {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/status") as f:
+                status = dict(line.split(":", 1) for line in f)
+        except OSError:                          # the process ended meanwhile
+            continue
+        parent[int(d)] = int(status["PPid"])
+        rss[int(d)] = int(status.get("VmRSS", "0").split()[0]) / 2**20
+    others = 0.0
+    for pid in rss:
+        up = pid
+        while up and up != os.getpid():
+            up = parent.get(up, 0)
+        if up and pid != selfplay.pid:
+            others += rss[pid]
+    with open("/proc/meminfo") as f:
+        free = next(int(line.split()[1]) for line in f if line.startswith("MemAvailable:")) / 2**20
+    return rss.get(selfplay.pid, 0.0), others, free
+
+
+def memory_log(finished):
+    with open(run / "memory.csv", "a") as f:
+        if f.tell() == 0:
+            f.write("elapsed_s,selfplay_gb,others_gb,available_gb\n")
+        while True:
+            f.write("{:.0f},{:.2f},{:.2f},{:.2f}\n".format(elapsed(), *memory_gb()))
+            f.flush()
+            if finished.wait(30):
+                return
+
+
 selfplay_log = open(run / "logs" / "selfplay.log", "a")
-selfplay = subprocess.Popen([str(ENGINE), "selfplay", "-config", str(run / "selfplay.cfg"),
-    "-models-dir", str(run / "models"), "-output-dir", str(run / "selfplay")],
-    env=ENGINE_ENV, stdout=selfplay_log, stderr=subprocess.STDOUT)
+selfplay = start_selfplay()
+restarts = 0
 signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))
 log("start")
+finished = threading.Event()
+threading.Thread(target=memory_log, args=(finished,), daemon=True).start()
 
 try:
     n = max((int(d.name) for d in (run / "shuffled").iterdir() if d.name.isdigit()), default=0)
@@ -232,7 +298,15 @@ try:
             log("stop-requested")
             break
         if selfplay.poll() is not None:
-            raise RuntimeError(f"self-play stopped (exit {selfplay.returncode}), see {run}/logs/selfplay.log")
+            if restarts == SELFPLAY_MAX_RESTARTS:
+                raise RuntimeError(f"self-play stopped (exit {selfplay.returncode}), see {run}/logs/selfplay.log")
+            restarts += 1
+            log("selfplay-restart", f"after exit {selfplay.returncode}")
+            selfplay = start_selfplay()
+        elif memory_gb()[0] > SELFPLAY_MAX_GB:
+            log("selfplay-restart", f"above {SELFPLAY_MAX_GB:g} GB")
+            stop_selfplay()
+            selfplay = start_selfplay()
         # reshuffle before every epoch if self-play has written new data
         files = data_files()
         if files != seen_files:
@@ -257,10 +331,7 @@ try:
     else:
         log("deadline")
 finally:
-    selfplay.send_signal(signal.SIGINT)         # finishes and writes buffered data
-    try:
-        selfplay.wait(timeout=300)
-    except subprocess.TimeoutExpired:
-        selfplay.kill()
+    stop_selfplay()
+    finished.set()
     checkpoint()
     log("stopped", f"selfplay exit {selfplay.returncode}")

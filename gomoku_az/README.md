@@ -86,6 +86,10 @@ Kontrolné body a pokračovanie:
 - `python gomoku_az/run.py runs/az1 --hours 4 --resume` pokračuje v behu ďalšie 4 hodiny s uloženými
   nastaveniami. Funguje aj po prerušení (reštart počítača, zrušený proces).
 - Predčasné čisté ukončenie: vytvoriť súbor `RUN/STOP`.
+- Spotreba pamäte sa zapisuje do `RUN/memory.csv`. Ak self-play spadne, spustí sa znova (najviac 5×),
+  a ak prerastie `SELFPLAY_MAX_GB` (predvolene 20 GB), čisto sa reštartuje.
+- `--nn-cache N`: cache vyhodnotení siete v self-play má 2^N položiek (predvolene 21). Mení len
+  rýchlosť a pamäť, preto sa dá zadať aj pri `--resume`.
     python gomoku_az/match.py runs/m1 A/model.bin.gz B/model.bin.gz
     python gomoku_az/check_pure_rules.py runs/test1/selfplay
 
