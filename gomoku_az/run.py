@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One training run with a fixed wall-clock budget.
+"""One training run with a fixed wall-clock budget, which can be continued later.
 
 Self-play runs the whole time and picks up each new net; shuffle -> train -> export
 repeat next to it on the same GPU. Training is throttled to a fixed number of
@@ -8,14 +8,21 @@ training samples per generated row, so runs differ only in what you change.
 KataGo's improvements are switches (see features.py): start from a preset, then
 turn single ones on or off.
 
+Every --checkpoint-minutes of training time, the newest net that existed at that
+moment is copied to RUN/checkpoints/HHhMM/. --resume continues a finished or
+interrupted run for another --hours with its saved settings. To stop early but
+cleanly, create the file RUN/STOP (it is checked between training epochs).
+
 Examples (from the repository root, with PyTorch installed):
-  python gomoku_az/run.py runs/az1 --hours 3                        # classic AlphaZero
+  python gomoku_az/run.py runs/az1 --hours 8                        # classic AlphaZero
+  python gomoku_az/run.py runs/az1 --hours 4 --resume               # 4 more hours
   python gomoku_az/run.py runs/az_soft --hours 3 --on soft-policy
   python gomoku_az/run.py runs/kg1 --hours 3 --preset katagomo --off lcb
 """
 import argparse, csv, glob, json, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # some Pythons do not add the script's folder
 import features
 
 SRC = Path(__file__).resolve().parent.parent          # repository root
@@ -23,61 +30,115 @@ ENGINE = Path(os.environ.get("KATAGO_ENGINE", SRC / "cpp" / "build" / "katago"))
 LIBS = os.environ.get("KATAGO_LIBS")                  # directory with CUDA libraries, if not system-wide
 ENGINE_ENV = {**os.environ, **({"LD_LIBRARY_PATH": LIBS} if LIBS else {})}
 
+# settings fixed when a run is created; --resume reads them back from run.json
+DEFAULTS = {"preset": "az", "size": "b6c96", "model": None, "window": 1_000_000, "ratio": 4.0,
+            "epoch": 500_000, "min_rows": 150_000, "batch": 256, "checkpoint_minutes": 30.0}
+LISTS = ("on", "off", "cfg", "train_arg")
+
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-p.add_argument("run", help="new run directory")
-p.add_argument("--hours", type=float, required=True)
-p.add_argument("--preset", choices=sorted(features.PRESETS), default="az")
+p.add_argument("run", help="run directory (new, unless --resume)")
+p.add_argument("--hours", type=float, required=True, help="wall-clock time of this session")
+p.add_argument("--resume", action="store_true", help="continue RUN with its saved settings")
+p.add_argument("--preset", choices=sorted(features.PRESETS), help="default az")
 p.add_argument("--on", action="append", default=[], metavar="SWITCH", help="turn a feature on (repeatable)")
 p.add_argument("--off", action="append", default=[], metavar="SWITCH", help="turn a feature off (repeatable)")
-p.add_argument("--size", default="b6c96", choices=["b6c96", "b10c128"])
+p.add_argument("--size", choices=["b6c96", "b10c128"], help="default b6c96")
 p.add_argument("--model", help="exact name from modelconfigs.py; overrides --size and the net switches")
-p.add_argument("--window", type=int, default=1_000_000, help="data rows kept when growing-window is off")
+p.add_argument("--window", type=int, help="data rows kept when growing-window is off, default 1000000")
 p.add_argument("--cfg", action="append", default=[], metavar="KEY=VALUE", help="self-play config override")
 p.add_argument("--train-arg", action="append", default=[], help="extra argument for train.py (repeatable)")
-p.add_argument("--ratio", type=float, default=4.0, help="training samples per new data row")
-p.add_argument("--epoch", type=int, default=500_000, help="training samples between exports")
-p.add_argument("--min-rows", type=int, default=150_000)
-p.add_argument("--batch", type=int, default=256)
+p.add_argument("--ratio", type=float, help="training samples per new data row, default 4")
+p.add_argument("--epoch", type=int, help="training samples between exports, default 500000")
+p.add_argument("--min-rows", type=int, help="data rows before training starts, default 150000")
+p.add_argument("--batch", type=int, help="default 256")
+p.add_argument("--checkpoint-minutes", type=float, help="how often to keep a copy of the net, default 30")
 a = p.parse_args()
-enabled, settings = features.resolve(a.preset, a.on, a.off)
-a.model = a.model or features.net_name(a.size, settings)
-train_args = [x for k, v in settings.items() if k.startswith("train:") for x in (k[6:], v)]
 
 run = Path(a.run).resolve()
-if run.exists():
-    sys.exit(f"{run} already exists; every run gets its own directory")
-for d in ("models", "selfplay", "shuffled", "toexport", "exporting", "train", "tmp", "logs"):
-    (run / d).mkdir(parents=True)
+commit = subprocess.getoutput(f"git -C {SRC} rev-parse HEAD")
+if a.resume:
+    if not (run / "run.json").exists():
+        sys.exit(f"nothing to resume: {run / 'run.json'} not found")
+    given = [k for k in DEFAULTS if getattr(a, k) is not None] + [k for k in LISTS if getattr(a, k)]
+    if given:
+        sys.exit("--resume keeps the saved settings; remove: " + ", ".join("--" + k.replace("_", "-") for k in given))
+    saved = json.loads((run / "run.json").read_text())
+    for k in (*DEFAULTS, *LISTS):
+        setattr(a, k, saved.get(k, DEFAULTS.get(k, [])))
+    enabled, settings = saved["features_on"], saved["settings"]
+    if saved["commit"] != commit:
+        print(f"note: run started at commit {saved['commit'][:8]}, code is now at {commit[:8]}")
+else:
+    if run.exists():
+        sys.exit(f"{run} already exists; use --resume to continue it, or another directory")
+    for k, v in DEFAULTS.items():
+        if getattr(a, k) is None:
+            setattr(a, k, v)
+    enabled, settings = features.resolve(a.preset, a.on, a.off)
+    a.model = a.model or features.net_name(a.size, settings)
+train_args = [x for k, v in settings.items() if k.startswith("train:") for x in (k[6:], v)]
 
-# self-play config: base file, measured speed settings for this GPU, then --cfg
-overrides = {"numNNServerThreadsPerModel": "2", "gpuToUseThread0": "0", "gpuToUseThread1": "0",
-             "nnMaxBatchSize": "256", "numGameThreads": "512", "logGamesEvery": "500"}
-overrides.update((k[4:], str(v)) for k, v in settings.items() if k.startswith("cfg:"))
-overrides.update(kv.split("=", 1) for kv in a.cfg)
-cfg = (SRC / "scripts" / "selfplay_freestyle15.cfg").read_bytes().decode("latin-1")
-cfg = "\n".join(l for l in cfg.splitlines()
-                if not any(re.match(rf"\s*{re.escape(k)}\s*=", l) for k in overrides))
-cfg += "\n\n# run.py\n" + "".join(f"{k} = {v}\n" for k, v in overrides.items())
-(run / "selfplay.cfg").write_bytes(cfg.encode("latin-1"))
-(run / "run.json").write_text(json.dumps({**vars(a), "overrides": overrides,
-    "features_on": enabled, "settings": settings,
-    "commit": subprocess.getoutput(f"git -C {SRC} rev-parse HEAD")}, indent=2))
-print(f"preset {a.preset}, net {a.model}, on: {', '.join(enabled) or 'nothing'}", flush=True)
+for d in ("models", "selfplay", "shuffled", "toexport", "exporting", "train", "tmp", "logs", "checkpoints"):
+    (run / d).mkdir(parents=True, exist_ok=True)
+
+if a.resume:
+    # leftovers of an interrupted session: redo a half-done export, drop partial files
+    for d in (run / "exporting").iterdir():
+        if (d / "model.ckpt").exists():
+            (run / "toexport" / d.name).mkdir(exist_ok=True)
+            (d / "model.ckpt").rename(run / "toexport" / d.name / "model.ckpt")
+        shutil.rmtree(d)
+    for d in (run / "toexport").iterdir():
+        if d.name.endswith(".tmp") or not (d / "model.ckpt").exists():
+            shutil.rmtree(d)
+    (run / "STOP").unlink(missing_ok=True)
+else:
+    # self-play config: base file, measured speed settings for this GPU, then --cfg
+    overrides = {"numNNServerThreadsPerModel": "2", "gpuToUseThread0": "0", "gpuToUseThread1": "0",
+                 "nnMaxBatchSize": "256", "numGameThreads": "512", "logGamesEvery": "500"}
+    overrides.update((k[4:], str(v)) for k, v in settings.items() if k.startswith("cfg:"))
+    overrides.update(kv.split("=", 1) for kv in a.cfg)
+    cfg = (SRC / "scripts" / "selfplay_freestyle15.cfg").read_bytes().decode("latin-1")
+    cfg = "\n".join(l for l in cfg.splitlines()
+                    if not any(re.match(rf"\s*{re.escape(k)}\s*=", l) for k in overrides))
+    cfg += "\n\n# run.py\n" + "".join(f"{k} = {v}\n" for k, v in overrides.items())
+    (run / "selfplay.cfg").write_bytes(cfg.encode("latin-1"))
+    saved = {**{k: getattr(a, k) for k in (*DEFAULTS, *LISTS)}, "hours": a.hours, "overrides": overrides,
+             "features_on": enabled, "settings": settings, "commit": commit}
+
+history = []
+if a.resume and (run / "events.csv").exists():
+    with open(run / "events.csv", newline="") as f:
+        history = list(csv.DictReader(f))
+offset = max((float(r["elapsed_s"]) for r in history), default=0.0)    # training time so far
+nets = [(float(r["elapsed_s"]), r["name"]) for r in history if r["event"] == "net"]
+if a.resume:
+    saved.setdefault("resumed", []).append({"after_s": offset, "hours": a.hours, "commit": commit,
+                                            "date": time.strftime("%Y-%m-%d %H:%M")})
+(run / "run.json").write_text(json.dumps(saved, indent=2))
+print(f"preset {a.preset}, net {a.model}, on: {', '.join(enabled) or 'nothing'}"
+      + (f", continuing after {offset / 3600:.2f} h" if a.resume else ""), flush=True)
 
 pyenv = {**os.environ, "PYTHONPATH": str(SRC / "python"), "PYTHONDONTWRITEBYTECODE": "1",
          "PYTHONUNBUFFERED": "1"}
 
 start = time.time()
 deadline = start + a.hours * 3600
-events = open(run / "events.csv", "w", newline="")
+events = open(run / "events.csv", "a" if history else "w", newline="")
 writer = csv.writer(events)
-writer.writerow(["elapsed_s", "event", "name", "train_samples", "data_rows"])
+if not history:
+    writer.writerow(["elapsed_s", "event", "name", "train_samples", "data_rows"])
+
+
+def elapsed():
+    return offset + time.time() - start
 
 
 def log(event, name="", samples="", rows=""):
-    writer.writerow([round(time.time() - start), event, name, samples, rows])
+    t = elapsed()
+    writer.writerow([round(t, 1), event, name, samples, rows])
     events.flush()
-    print(f"[{time.time() - start:7.0f}s] {event} {name} {samples} {rows}", flush=True)
+    print(f"[{t:7.0f}s] {event} {name} {samples} {rows}", flush=True)
 
 
 def py(script, args, logname, timeout=None):
@@ -105,6 +166,7 @@ def shuffle(n):
         shutil.rmtree(out)
         return None
     link = run / "shuffled" / "current_tmp"
+    link.unlink(missing_ok=True)
     link.symlink_to(out.name)
     link.replace(run / "shuffled" / "current")
     for old in sorted(d for d in (run / "shuffled").iterdir() if d.name.isdigit())[:-2]:
@@ -118,6 +180,7 @@ def export():
         if src.name.endswith(".tmp"):
             continue
         dst = run / "exporting" / src.name
+        shutil.rmtree(dst, ignore_errors=True)
         swa = ["-use-swa"] if settings["export:swa"] else []
         py("export_model_pytorch.py", ["-checkpoint", src / "model.ckpt", "-export-dir", dst,
             "-model-name", src.name, "-filename-prefix", "model", *swa], "export.log")
@@ -126,16 +189,34 @@ def export():
         src.rmdir()
         dst.rename(run / "models" / src.name)   # atomic: self-play sees a complete net
         s, d = re.search(r"-s(\d+)-d(\d+)$", src.name).groups()
+        nets.append((elapsed(), src.name))
         log("net", src.name, s, d)
         done += 1
     return done
+
+
+def checkpoint():
+    """Keep the net that was newest at each multiple of --checkpoint-minutes of training time."""
+    step = a.checkpoint_minutes * 60
+    for k in range(1, int(elapsed() // step) + 1) if step > 0 else ():
+        minutes = round(k * step / 60)
+        out = run / "checkpoints" / f"{minutes // 60:02d}h{minutes % 60:02d}"
+        ready = [name for t, name in nets if t <= k * step]
+        if out.exists() or not ready:
+            continue
+        tmp = out.with_name(out.name + ".tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(run / "models" / ready[-1], tmp)
+        (tmp / "net.txt").write_text(ready[-1] + "\n")
+        tmp.rename(out)
+        log("checkpoint", f"{out.name} {ready[-1]}")
 
 
 def data_files():
     return len(glob.glob(str(run / "selfplay" / "*" / "tdata" / "*.npz")))
 
 
-selfplay_log = open(run / "logs" / "selfplay.log", "w")
+selfplay_log = open(run / "logs" / "selfplay.log", "a")
 selfplay = subprocess.Popen([str(ENGINE), "selfplay", "-config", str(run / "selfplay.cfg"),
     "-models-dir", str(run / "models"), "-output-dir", str(run / "selfplay")],
     env=ENGINE_ENV, stdout=selfplay_log, stderr=subprocess.STDOUT)
@@ -143,8 +224,13 @@ signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))
 log("start")
 
 try:
-    n, seen_files, trainable = 0, 0, False
+    n = max((int(d.name) for d in (run / "shuffled").iterdir() if d.name.isdigit()), default=0)
+    seen_files, trainable = 0, False
     while time.time() < deadline:
+        checkpoint()
+        if (run / "STOP").exists():
+            log("stop-requested")
+            break
         if selfplay.poll() is not None:
             raise RuntimeError(f"self-play stopped (exit {selfplay.returncode}), see {run}/logs/selfplay.log")
         # reshuffle before every epoch if self-play has written new data
@@ -168,11 +254,13 @@ try:
             *train_args, *a.train_arg], "train.log")
         if not export():
             trainable = False                   # train bucket empty: wait for data
-    log("deadline")
+    else:
+        log("deadline")
 finally:
     selfplay.send_signal(signal.SIGINT)         # finishes and writes buffered data
     try:
         selfplay.wait(timeout=300)
     except subprocess.TimeoutExpired:
         selfplay.kill()
+    checkpoint()
     log("stopped", f"selfplay exit {selfplay.returncode}")

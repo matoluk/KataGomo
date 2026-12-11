@@ -78,6 +78,14 @@ Potrebné: cmake, CUDA toolkit, cuDNN 8.9, zlib, libzip
     python gomoku_az/run.py runs/az_soft --hours 3 --on soft-policy       # jedno vylepšenie navyše
     python gomoku_az/run.py runs/kg1 --hours 3 --preset katagomo
     python gomoku_az/features.py                                          # zoznam prepínačov
+
+Kontrolné body a pokračovanie:
+
+- Každých 30 minút tréningu (`--checkpoint-minutes`) sa najnovšia sieť z toho okamihu skopíruje
+  do `RUN/checkpoints/00h30`, `01h00`, …
+- `python gomoku_az/run.py runs/az1 --hours 4 --resume` pokračuje v behu ďalšie 4 hodiny s uloženými
+  nastaveniami. Funguje aj po prerušení (reštart počítača, zrušený proces).
+- Predčasné čisté ukončenie: vytvoriť súbor `RUN/STOP`.
     python gomoku_az/match.py runs/m1 A/model.bin.gz B/model.bin.gz
     python gomoku_az/check_pure_rules.py runs/test1/selfplay
 
