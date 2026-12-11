@@ -559,6 +559,9 @@ vector<SearchParams> Setup::loadParams(
       params.rootDirichletNoiseTotalConcentration = cfg.getDouble("rootDirichletNoiseTotalConcentration", 0.001, 10000.0);
     else
       params.rootDirichletNoiseTotalConcentration = 10.83;
+    if(cfg.contains("rootShapedDirichletNoise"+idxStr)) params.rootShapedDirichletNoise = cfg.getBool("rootShapedDirichletNoise"+idxStr);
+    else if(cfg.contains("rootShapedDirichletNoise"))   params.rootShapedDirichletNoise = cfg.getBool("rootShapedDirichletNoise");
+    else                                                params.rootShapedDirichletNoise = true;
     if(cfg.contains("rootDirichletNoiseWeight"+idxStr)) params.rootDirichletNoiseWeight = cfg.getDouble("rootDirichletNoiseWeight"+idxStr, 0.0, 1.0);
     else if(cfg.contains("rootDirichletNoiseWeight"))   params.rootDirichletNoiseWeight = cfg.getDouble("rootDirichletNoiseWeight",        0.0, 1.0);
     else                                                params.rootDirichletNoiseWeight = 0.25;

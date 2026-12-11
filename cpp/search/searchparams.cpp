@@ -32,6 +32,7 @@ SearchParams::SearchParams()
    graphSearchCatchUpLeakProb(0.0),
    //graphSearchCatchUpProp(0.0),
    rootNoiseEnabled(false),
+   rootShapedDirichletNoise(true),
    rootDirichletNoiseTotalConcentration(10.83),
    rootDirichletNoiseWeight(0.25),
    rootPolicyTemperature(1.0),
@@ -185,6 +186,7 @@ void SearchParams::printParams(std::ostream& out) {
 
 
   PRINTPARAM(rootNoiseEnabled);
+  PRINTPARAM(rootShapedDirichletNoise);
   PRINTPARAM(rootDirichletNoiseTotalConcentration);
   PRINTPARAM(rootDirichletNoiseWeight);
 

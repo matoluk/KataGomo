@@ -93,6 +93,14 @@ void Search::computeDirichletAlphaDistribution(int policySize, const float* poli
 void Search::addDirichletNoise(const SearchParams& searchParams, Rand& rand, int policySize, float* policyProbs) {
   double r[NNPos::MAX_NN_POLICY_SIZE];
   Search::computeDirichletAlphaDistribution(policySize, policyProbs, r);
+  if(!searchParams.rootShapedDirichletNoise) {
+    int legalCount = 0;
+    for(int i = 0; i<policySize; i++)
+      legalCount += policyProbs[i] >= 0 ? 1 : 0;
+    for(int i = 0; i<policySize; i++)
+      if(policyProbs[i] >= 0)
+        r[i] = 1.0 / legalCount;
+  }
 
   //r now contains the proportions with which we would like to split the alpha
   //The total of the alphas is searchParams.rootDirichletNoiseTotalConcentration
