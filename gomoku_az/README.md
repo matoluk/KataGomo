@@ -103,6 +103,14 @@ Ak je engine alebo CUDA knižnice inde: premenné `KATAGO_ENGINE` a `KATAGO_LIBS
       python gomoku_az/arena.py runs/m1 --a net:runs/az1/checkpoints/01h00/model.bin.gz --b mcts:100000
       python gomoku_az/arena.py runs/m2 --a net:MODEL --b gomocup:/cesta/rapfi --info-b timeout_turn=100
 
+- `compare.py` — porovná všetky kontrolné body behu: siete navzájom (každý s predchádzajúcim a so štvrtým
+  predchádzajúcim, z výsledkov sa vypočíta Elo každého kontrolného bodu aj s intervalom) a s MCTS. Už odohraté
+  zápasy preskočí, takže prerušené porovnanie stačí spustiť znova:
+
+      python gomoku_az/compare.py runs/az1 nets
+      python gomoku_az/compare.py runs/az1 mcts --playouts 100000
+      python gomoku_az/compare.py runs/az1 report
+
 - `mcts:N` je `pure_mcts.cpp`: obyčajné MCTS (UCT) s náhodnými playoutmi, N playoutov na ťah, pozná len
   pravidlá. Pri 2 000 playoutoch v teste štvorku súpera nezablokoval, pri 100 000 ju zablokoval.
 
