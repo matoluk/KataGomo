@@ -15,6 +15,8 @@ cleanly, create the file RUN/STOP (it is checked between training epochs).
 
 Memory use is written to RUN/memory.csv every 30 s. Self-play is started again if
 it dies, and restarted cleanly if it grows above $SELFPLAY_MAX_GB (default 20).
+With $SELFPLAY_PRELOAD set to the library built from memlog.c, the engine also logs what
+TCMalloc holds to RUN/logs/tcmalloc.csv, and $MEMLOG_RELEASE=60 gives free memory back.
 
 Examples (from the repository root, with PyTorch installed):
   python gomoku_az/run.py runs/az1 --hours 8                        # classic AlphaZero
@@ -34,6 +36,7 @@ LIBS = os.environ.get("KATAGO_LIBS")                  # directory with CUDA libr
 ENGINE_ENV = {**os.environ, **({"LD_LIBRARY_PATH": LIBS} if LIBS else {})}
 SELFPLAY_MAX_GB = float(os.environ.get("SELFPLAY_MAX_GB", 20))   # restart self-play above this
 SELFPLAY_MAX_RESTARTS = 5                                        # after it died, per session
+SELFPLAY_PRELOAD = os.environ.get("SELFPLAY_PRELOAD")            # memlog.so, optional
 NN_CACHE = 21     # self-play evaluation cache of 2^21 entries, about 0.7 GB per loaded net
 
 # settings fixed when a run is created; --resume reads them back from run.json
@@ -231,9 +234,12 @@ def data_files():
 
 
 def start_selfplay():
+    env = dict(ENGINE_ENV)
+    if SELFPLAY_PRELOAD:
+        env.update(LD_PRELOAD=SELFPLAY_PRELOAD, MEMLOG_FILE=str(run / "logs" / "tcmalloc.csv"))
     return subprocess.Popen([str(ENGINE), "selfplay", "-config", str(run / "selfplay.cfg"),
         "-models-dir", str(run / "models"), "-output-dir", str(run / "selfplay")],
-        env=ENGINE_ENV, stdout=selfplay_log, stderr=subprocess.STDOUT)
+        env=env, stdout=selfplay_log, stderr=subprocess.STDOUT)
 
 
 def stop_selfplay():
