@@ -1,4 +1,5 @@
 #include "VCFsolver.h"
+#include "../core/config.h"
 #include <random>
 #include <iostream>
 #include <cassert>
@@ -13,7 +14,9 @@ Hash128 VCFsolver::zob_board[2][sz][sz];
 VCFHashTable VCFsolver::hashtable(20, 2);
 uint64_t VCFsolver::MAXNODE = 50000;
 #else
-VCFHashTable VCFsolver::hashtable(25, 19);
+//With PURE_RULES_ONLY the solver is never called, so a table of 2^25 entries (768 MB, all of it written when the
+//process starts) would only take memory from the self-play.
+VCFHashTable VCFsolver::hashtable(PURE_RULES_ONLY ? 10 : 25, 19);
 uint64_t VCFsolver::MAXNODE = 5000;
 #endif
 
