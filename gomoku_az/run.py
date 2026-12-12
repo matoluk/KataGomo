@@ -109,9 +109,12 @@ if a.resume:
         (run / "selfplay.cfg").write_bytes(f"{cfg}\nnnCacheSizePowerOfTwo = {a.nn_cache}\n".encode("latin-1"))
 else:
     # self-play config: base file, measured speed settings for this GPU, then --cfg
+    # nodeTableShardsPowerOfTwo: each game makes its own search, which by default allocates 65536 shards
+    # (a map and two mutexes each, 8 MB, 4 GB for 512 games); one thread per game does with 256
+    # shards. It only changes memory, not the search.
     overrides = {"numNNServerThreadsPerModel": "2", "gpuToUseThread0": "0", "gpuToUseThread1": "0",
                  "nnMaxBatchSize": "256", "numGameThreads": "512", "logGamesEvery": "500",
-                 "nnCacheSizePowerOfTwo": str(a.nn_cache or NN_CACHE)}
+                 "nodeTableShardsPowerOfTwo": "8", "nnCacheSizePowerOfTwo": str(a.nn_cache or NN_CACHE)}
     overrides.update((k[4:], str(v)) for k, v in settings.items() if k.startswith("cfg:"))
     overrides.update(kv.split("=", 1) for kv in a.cfg)
     cfg = (SRC / "scripts" / "selfplay_freestyle15.cfg").read_bytes().decode("latin-1")
