@@ -95,6 +95,11 @@ Kontrolné body a pokračovanie:
 
 Ak je engine alebo CUDA knižnice inde: premenné `KATAGO_ENGINE` a `KATAGO_LIBS`.
 
+Self-play s obyčajným glibc malloc pri veľa vláknach fragmentuje pamäť (RSS rástlo asi o 17 GB za hodinu).
+Návod `Compiling.md` odporúča TCMalloc: `cmake ... -DUSE_TCMALLOC=1 -DTCMALLOC_LIB=/cesta/libtcmalloc_minimal.so`
+(knižnica je napríklad v balíku gperftools z conda-forge); `libtcmalloc_minimal.so*` musí byť v `KATAGO_LIBS`.
+V 30-minútovom teste rástlo RSS self-play s TCMalloc asi o 4 GB za hodinu (s glibc 17 GB), takže problém sa nevyriešil úplne, len zmiernil.
+
 ## Porovnávanie
 
 - `match.py` — sieť proti sieti (napr. dva kontrolné body).
