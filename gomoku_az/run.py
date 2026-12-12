@@ -37,7 +37,7 @@ ENGINE_ENV = {**os.environ, **({"LD_LIBRARY_PATH": LIBS} if LIBS else {})}
 SELFPLAY_MAX_GB = float(os.environ.get("SELFPLAY_MAX_GB", 20))   # restart self-play above this
 SELFPLAY_MAX_RESTARTS = 5                                        # after it died, per session
 SELFPLAY_PRELOAD = os.environ.get("SELFPLAY_PRELOAD")            # memlog.so, optional
-NN_CACHE = 21     # self-play evaluation cache of 2^21 entries, about 0.7 GB per loaded net
+NN_CACHE = 21     # self-play evaluation cache of 2^21 entries, 0.55 to 0.6 GB per loaded net when it is full (measured)
 
 # settings fixed when a run is created; --resume reads them back from run.json
 DEFAULTS = {"preset": "az", "size": "b6c96", "model": None, "window": 1_000_000, "ratio": 4.0,

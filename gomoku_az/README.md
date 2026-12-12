@@ -98,7 +98,63 @@ Ak je engine alebo CUDA knižnice inde: premenné `KATAGO_ENGINE` a `KATAGO_LIBS
 Self-play s obyčajným glibc malloc pri veľa vláknach fragmentuje pamäť (RSS rástlo asi o 17 GB za hodinu).
 Návod `Compiling.md` odporúča TCMalloc: `cmake ... -DUSE_TCMALLOC=1 -DTCMALLOC_LIB=/cesta/libtcmalloc_minimal.so`
 (knižnica je napríklad v balíku gperftools z conda-forge); `libtcmalloc_minimal.so*` musí byť v `KATAGO_LIBS`.
-V 30-minútovom teste rástlo RSS self-play s TCMalloc asi o 4 GB za hodinu (s glibc 17 GB), takže problém sa nevyriešil úplne, len zmiernil.
+Samotný TCMalloc pamäť neustálil (RSS rástlo stále asi o 4 GB za hodinu), ďalšie príčiny sú nižšie.
+
+## Pamäť self-play
+
+Self-play drží naraz 512 rozohraných hier. Pamäť jeho procesu rástla bez konca, kým sa nenašli tieto príčiny
+(každá oprava je samostatný commit):
+
+| príčina | koľko | oprava |
+|---|---|---|
+| glibc malloc pri veľa vláknach fragmentuje pamäť | RSS +17 GB za hodinu | TCMalloc (vyššie) |
+| každá hra si robí tabuľku uzlov so 65 536 úlomkami | 8 MB na hru, pri 512 hrách naraz 4 GB | 256 úlomkov (`nodeTableShardsPowerOfTwo`), jedno vlákno na hru na nič nečaká |
+| tabuľka VCF solvera sa zapíše celá hneď pri štarte, hoci pri `PURE_RULES_ONLY` solver nikdy nebeží | 768 MB v každom procese | 2^10 položiek |
+| `Search::makeMove` nemazal starý koreň stromu; koreň nie je v tabuľke uzlov, takže čistenie po posune stromu ho nevidí | pár KB na ťah; v behu kg1 (512 hier) asi 4,9 GB za hodinu | `delete oldRootNode` (KataGo master ho maže tiež) |
+| nepoužitá vedľajšia pozícia `sp2` sa nemazala | zanedbateľné | `delete sp2` |
+
+Cache vyhodnotení siete (`--nn-cache`) nerastie bez konca: keď je plná, má 0,55 až 0,6 GB na načítanú sieť
+a pri výmene siete sa uvoľní.
+
+Test `memtest.sh` (64 hier, sieť sa mení každú minútu, 14 minút; prvé 2 minúty sa nerátajú):
+
+| engine | `in_use` v 3 oknách po 4 minúty | rast `in_use` | RSS |
+|---|---|---|---|
+| bez opráv | 1,59, 1,69, 1,77 GB | 0,35 MB/s (1,3 GB za hodinu) | 1,9 až 2,1 GB, rastie |
+| s opravami | 0,72, 0,72, 0,72 GB | 0 | 1,03 GB, stále |
+
+Vzorky haldy ukazujú, prečo: bez opráv rástli štyri miesta v kóde, všetky patria koreňovému uzlu
+(`maybeAddPolicyNoiseAndTemp` +91 MB, `tryExpandingChildrenCapacityAssumeFull` +79 MB, `initializeChildren` +12 MB,
+`beginSearch` +12 MB medzi 6. a 14. minútou); s opravami nerastie žiadne miesto o viac než 1 MB a všetka živá
+pamäť je v 6. aj 14. minúte 0,67 GB.
+
+### Ako sa pamäť meria
+
+Všetko sú knižnice načítané cez `LD_PRELOAD`, engine sa nemení.
+
+- `memlog.c`: každých `MEMLOG_PERIOD` sekúnd (30) zapíše do `MEMLOG_FILE` RSS a to, čo drží TCMalloc. `in_use` je
+  pamäť, ktorú program naozaj používa, ostatné stĺpce sú voľná pamäť, ktorú TCMalloc ešte drží. `MEMLOG_RELEASE=60`
+  ju každú minútu vráti systému. `run.py` knižnicu načíta, ak je `SELFPLAY_PRELOAD=/cesta/memlog.so`; výstup je
+  `RUN/logs/tcmalloc.csv`.
+
+      gcc -O2 -shared -fPIC -o memlog.so gomoku_az/memlog.c -I$GPERF/include -L$LIB -ltcmalloc_minimal -lpthread
+
+- `memheap.cpp` a `memheap.py` ukážu, z čoho pamäť je. TCMalloc vie vzorkovať alokácie (jeden blok z každých
+  `TCMALLOC_SAMPLE_PARAMETER` bajtov) a pamätať si, kto ich alokoval; `memheap.so` ich každé 2 minúty zapíše do súboru.
+  `memheap.py` z dvoch súborov vypíše miesta v kóde, ktorých živá pamäť medzi nimi najviac narástla (tam je únik;
+  cache, ktorá sa ešte plní, tam tiež bude, ale prestane rásť). V `libtcmalloc_minimal` je vzorkovanie vypnuté,
+  preto treba pred ňu dať plnú `libtcmalloc.so` aj s `libunwind.so.8` pod menom `libtcmalloc_minimal.so.4`
+  (adresár `FULL_TCMALLOC_DIR` v `memtest.sh`).
+
+      g++ -O2 -shared -fPIC -o memheap.so gomoku_az/memheap.cpp -I$GPERF/include -L$LIB -ltcmalloc_minimal -lpthread -Wl,-rpath,$LIB
+      python gomoku_az/memheap.py cpp/build/katago RUN/heap/s.840.heap RUN/heap/s.360.heap --top 15
+
+- `memtest.sh` spustí len engine, s 64 hrami namiesto 512 a so zmenou siete každú minútu ako pri tréningu, a zapisuje
+  `tcmalloc.csv` aj vzorky haldy. Za 15 minút ukáže to, čo skutočný beh ukáže za hodiny, a dá sa pustiť vedľa tréningu
+  (beží s `nice`, ale GPU zdieľa, takže tréning o chvíľu spomalí):
+
+      KATAGO_LIBS=... MEMLOG_SO=.../memlog.so MEMHEAP_SO=.../memheap.so FULL_TCMALLOC_DIR=.../libfull \
+        bash gomoku_az/memtest.sh cpp/build/katago runs/kg1 runs/memtest 15 60
 
 ## Porovnávanie
 
