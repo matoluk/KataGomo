@@ -1711,6 +1711,8 @@ FinishedGameData* Play::runGame(
             if(sp2->hist.isGameFinished) delete sp2;
             else sidePositionsToSearch.push_back(sp2);
           }
+          else
+            delete sp2;
         }
       }
 
