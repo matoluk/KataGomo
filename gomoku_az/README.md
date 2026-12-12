@@ -108,16 +108,24 @@ V 30-minútovom teste rástlo RSS self-play s TCMalloc asi o 4 GB za hodinu (s g
       python gomoku_az/arena.py runs/m1 --a net:runs/az1/checkpoints/01h00/model.bin.gz --b mcts:100000
       python gomoku_az/arena.py runs/m2 --a net:MODEL --b gomocup:/cesta/rapfi --info-b timeout_turn=100
 
-- `compare.py` — porovná všetky kontrolné body behu: siete navzájom (každý s predchádzajúcim a so štvrtým
-  predchádzajúcim, z výsledkov sa vypočíta Elo každého kontrolného bodu aj s intervalom) a s MCTS. Už odohraté
-  zápasy preskočí, takže prerušené porovnanie stačí spustiť znova:
+- `compare.py` — porovná kontrolné body behov: siete navzájom (každý s predchádzajúcim a so štvrtým
+  predchádzajúcim, z výsledkov sa vypočíta Elo každého kontrolného bodu aj s intervalom), siete dvoch behov
+  navzájom, a s MCTS alebo Rapfi. Už odohraté zápasy preskočí, takže prerušené porovnanie stačí spustiť znova:
 
       python gomoku_az/compare.py runs/az1 nets
+      python gomoku_az/compare.py runs/kg1 nets
+      python gomoku_az/compare.py runs/kg1 cross runs/az1            # kontrolné body kg1 proti kontrolným bodom az1
       python gomoku_az/compare.py runs/az1 mcts --playouts 100000
-      python gomoku_az/compare.py runs/az1 report
+      python gomoku_az/compare.py runs/az1 rapfi --ms 10 100 --engine "/cesta/pbrain-rapfi" --only 08h00
+      python gomoku_az/compare.py runs/kg1 report --with runs/az1    # oba behy na jednej škále Elo
 
-  Elo kontrolných bodov vychádza len zo zápasov sietí medzi sebou (0 = prvý kontrolný bod). Sily MCTS sa na tú
-  istú škálu dávajú až potom: ratingy kontrolných bodov zostanú, a pre každú silu MCTS sa nájde jedno číslo, ktoré
+  `cross` hrá každý kontrolný bod prvého behu proti kontrolnému bodu druhého behu z rovnakého času tréningu
+  a z času o hodinu skôr a neskôr (`--shift`); zápasy sietí v rámci každého behu obe skupiny spoja do jednej škály.
+  `report --with` vypíše všetky behy spolu (0 = prvý kontrolný bod prvého z nich) a rozdiely v rovnakom čase tréningu
+  s intervalom (aj v `same_time.csv`). Výsledky proti MCTS a Rapfi sú v `outside.csv`.
+
+  Elo kontrolných bodov vychádza len zo zápasov sietí medzi sebou. Sily MCTS a Rapfi sa na tú
+  istú škálu dávajú až potom: ratingy kontrolných bodov zostanú, a pre každého takého súpera sa nájde jedno číslo, ktoré
   najlepšie sedí na jeho partie s kontrolnými bodmi. Elo proti MCTS nie je celkom tranzitívne (tá istá sila MCTS
   vyjde z rôznych kontrolných bodov trochu inak), takže je to len hrubá kotva. Partie sa berú ako nezávislé
   (siete hrajú bez otvorení a líšia sa len teplotou ťahov, takže opakované partie by interval zúžili zbytočne).
